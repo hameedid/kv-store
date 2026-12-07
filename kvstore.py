@@ -205,9 +205,15 @@ def main():
                 else:
                     lines = [item for pair in sorted(fields) for item in pair]
                     print("\n".join([*lines, "END"]), flush=True)
-            elif command in ("LPUSH", "RPUSH", "LRANGE"):
+            elif command in ("LPUSH", "RPUSH", "LRANGE", "LPOP", "RPOP"):
                 args = line.split() if command == "LRANGE" else parts
-                if len(args) != (4 if command == "LRANGE" else 3):
+                if command == "LRANGE":
+                    required = 4
+                elif command in ("LPOP", "RPOP"):
+                    required = 2
+                else:
+                    required = 3
+                if len(args) != required:
                     print("ERROR", flush=True)
                     continue
                 key = args[1]
@@ -218,7 +224,19 @@ def main():
                     print("ERROR", flush=True)
                     continue
                 items = [] if current is None else current[1]
-                if command == "LRANGE":
+                if command in ("LPOP", "RPOP"):
+                    if not items:
+                        print("", flush=True)
+                        continue
+                    index = 0 if command == "LPOP" else -1
+                    updated = items.copy()
+                    value = updated.pop(index)
+                    if updated:
+                        update_value(key, ["list", updated])
+                    else:
+                        record_write([key, None])
+                    print(value, flush=True)
+                elif command == "LRANGE":
                     try:
                         start, stop = map(int, args[2:])
                     except ValueError:
