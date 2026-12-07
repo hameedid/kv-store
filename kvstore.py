@@ -107,7 +107,7 @@ def main():
                 if not args or len(args) % 2:
                     print("ERROR", flush=True)
                     continue
-                pairs = list(zip(args[::2], args[1::2]))
+                pairs = [[key, value] for key, value in zip(args[::2], args[1::2])]
                 write_record(log, pairs)
                 apply_record(entries, expirations, pairs)
                 print("OK", flush=True)
