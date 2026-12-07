@@ -28,6 +28,14 @@ def apply_record(entries, expirations, record):
         for operation in record[1]:
             apply_record(entries, expirations, operation)
         return
+    if len(record) == 4 and record[0] == "UPDATE":
+        _, key, value, deadline = record
+        store_value(entries, key, value)
+        if deadline is None:
+            expirations[:] = [item for item in expirations if item[0] != key]
+        else:
+            store_value(expirations, key, deadline)
+        return
     if len(record) == 3 and record[0] == "EXPIRE":
         _, key, deadline = record
         store_value(expirations, key, deadline)
@@ -61,6 +69,11 @@ def main():
             else:
                 pending.append(record)
             apply_record(entries, expirations, record)
+
+        def update_value(key, value):
+            """Replace a value and preserve its active expiration."""
+            deadline = next((end for name, end in expirations if name == key), None)
+            record_write(["UPDATE", key, value, deadline])
 
         for line in sys.stdin:
             parts = line.strip().split(maxsplit=2)
@@ -155,6 +168,73 @@ def main():
                 for key in sorted(keys):
                     print(key, flush=True)
                 print("END", flush=True)
+            elif command in ("INCR", "DECR") and len(parts) == 2:
+                key = parts[1]
+                value = next((value for name, value in entries if name == key), "0")
+                try:
+                    number = int(value) + (1 if command == "INCR" else -1)
+                except (TypeError, ValueError):
+                    print("ERROR", flush=True)
+                    continue
+                update_value(key, str(number))
+                print(number, flush=True)
+            elif command in ("HSET", "HGET", "HGETALL"):
+                args = line.strip().split(maxsplit=3)
+                required = {"HSET": 4, "HGET": 3, "HGETALL": 2}
+                if len(args) != required[command]:
+                    print("ERROR", flush=True)
+                    continue
+                key = args[1]
+                current = next((value for name, value in entries if name == key), None)
+                if current is not None and (
+                    not isinstance(current, list) or current[0] != "hash"
+                ):
+                    print("ERROR", flush=True)
+                    continue
+                fields = [] if current is None else current[1]
+                if command == "HSET":
+                    _, _, field, value = args
+                    added = not any(name == field for name, _ in fields)
+                    updated = fields.copy()
+                    store_value(updated, field, value)
+                    update_value(key, ["hash", updated])
+                    print(int(added), flush=True)
+                elif command == "HGET":
+                    value = next((value for name, value in fields if name == args[2]), "")
+                    print(value, flush=True)
+                else:
+                    lines = [item for pair in sorted(fields) for item in pair]
+                    print("\n".join([*lines, "END"]), flush=True)
+            elif command in ("LPUSH", "RPUSH", "LRANGE"):
+                args = line.split() if command == "LRANGE" else parts
+                if len(args) != (4 if command == "LRANGE" else 3):
+                    print("ERROR", flush=True)
+                    continue
+                key = args[1]
+                current = next((value for name, value in entries if name == key), None)
+                if current is not None and (
+                    not isinstance(current, list) or current[0] != "list"
+                ):
+                    print("ERROR", flush=True)
+                    continue
+                items = [] if current is None else current[1]
+                if command == "LRANGE":
+                    try:
+                        start, stop = map(int, args[2:])
+                    except ValueError:
+                        print("ERROR", flush=True)
+                        continue
+                    if start < 0:
+                        start = max(0, len(items) + start)
+                    if stop < 0:
+                        stop += len(items)
+                    selected = items[start:stop + 1] if stop >= 0 else []
+                    print("\n".join([*selected, "END"]), flush=True)
+                else:
+                    value = args[2]
+                    updated = [value] + items if command == "LPUSH" else items + [value]
+                    update_value(key, ["list", updated])
+                    print(len(updated), flush=True)
             elif command in ("EXISTS", "DEL") and len(parts) == 2:
                 key = parts[1]
                 found = any(stored_key == key for stored_key, _ in entries)
