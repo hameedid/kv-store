@@ -12,10 +12,6 @@ def store_value(entries, key, value):
     entries.append((key, value))
 
 
-def append_record(log, key, value):
-    write_record(log, [key, value])
-
-
 def write_record(log, record):
     log.write(json.dumps(record) + "\n")
     log.flush()
@@ -27,6 +23,10 @@ def apply_record(entries, expirations, record):
     if not record:
         entries.clear()
         expirations.clear()
+        return
+    if record[0] is None:
+        for operation in record[1]:
+            apply_record(entries, expirations, operation)
         return
     if len(record) == 3 and record[0] == "EXPIRE":
         _, key, deadline = record
@@ -51,6 +51,17 @@ def main():
         for record in log:
             apply_record(entries, expirations, json.loads(record))
 
+        pending = None
+        saved_entries = []
+        saved_expirations = []
+
+        def record_write(record):
+            if pending is None:
+                write_record(log, record)
+            else:
+                pending.append(record)
+            apply_record(entries, expirations, record)
+
         for line in sys.stdin:
             parts = line.strip().split(maxsplit=2)
             if not parts:
@@ -63,10 +74,28 @@ def main():
             command = parts[0].upper()
             if command == "EXIT" and len(parts) == 1:
                 break
-            if command == "SET" and len(parts) == 3:
+            if command == "BEGIN" and len(parts) == 1:
+                if pending is not None:
+                    print("ERROR", flush=True)
+                    continue
+                pending = []
+                saved_entries = entries.copy()
+                saved_expirations = expirations.copy()
+                print("OK", flush=True)
+            elif command in ("COMMIT", "ABORT") and len(parts) == 1:
+                if pending is None:
+                    print("ERROR", flush=True)
+                    continue
+                if command == "ABORT":
+                    entries[:] = saved_entries
+                    expirations[:] = saved_expirations
+                elif pending:
+                    write_record(log, [None, pending])
+                pending = None
+                print("OK", flush=True)
+            elif command == "SET" and len(parts) == 3:
                 _, key, value = parts
-                append_record(log, key, value)
-                apply_record(entries, expirations, [key, value])
+                record_write([key, value])
                 print("OK", flush=True)
             elif command == "GET" and len(parts) == 2:
                 value = next(
@@ -87,8 +116,7 @@ def main():
                     if seconds > 0:
                         deadline = time.time_ns() + seconds * 1_000_000_000
                         record = ["EXPIRE", key, deadline]
-                    write_record(log, record)
-                    apply_record(entries, expirations, record)
+                    record_write(record)
                 print(int(found), flush=True)
             elif command == "TTL" and len(parts) == 2:
                 key = parts[1]
@@ -99,8 +127,7 @@ def main():
                     found = any(name == key for name, _ in entries)
                     print(-1 if found else -2, flush=True)
             elif command == "FLUSHDB" and len(parts) == 1:
-                write_record(log, [])
-                apply_record(entries, expirations, [])
+                record_write([])
                 print("OK", flush=True)
             elif command == "MSET":
                 args = line.split()[1:]
@@ -108,8 +135,7 @@ def main():
                     print("ERROR", flush=True)
                     continue
                 pairs = [[key, value] for key, value in zip(args[::2], args[1::2])]
-                write_record(log, pairs)
-                apply_record(entries, expirations, pairs)
+                record_write(pairs)
                 print("OK", flush=True)
             elif command == "MGET" and len(parts) >= 2:
                 for requested_key in line.split()[1:]:
@@ -121,15 +147,19 @@ def main():
                 print("END", flush=True)
             elif command == "RANGE" and len(line.split()) == 3:
                 _, start, end = line.split()
-                for key in sorted(key for key, _ in entries if start <= key <= end):
+                keys = (
+                    key for key, _ in entries
+                    if (start == '""' or start <= key)
+                    and (end == '""' or key <= end)
+                )
+                for key in sorted(keys):
                     print(key, flush=True)
                 print("END", flush=True)
             elif command in ("EXISTS", "DEL") and len(parts) == 2:
                 key = parts[1]
                 found = any(stored_key == key for stored_key, _ in entries)
                 if command == "DEL" and found:
-                    append_record(log, key, None)
-                    apply_record(entries, expirations, [key, None])
+                    record_write([key, None])
                 print(int(found), flush=True)
             else:
                 print("ERROR", flush=True)
